@@ -49,7 +49,7 @@ public sealed partial class InstanceSessionPoe2
                 continue;
             }
             var item = Restored(type, saved);
-            if (saved.InventoryId == _flasks.InventoryId && type.Flask is { } flask)
+            if (item.Identified && saved.InventoryId == _flasks.InventoryId && type.Flask is { } flask)
             {
                 // Refill on entry while keeping the equipped flask's saved mods and quality.
                 if (_flasks.Restore(item with { Charges = flask.MaxCharges }, type.Width, type.Height, saved.X, saved.Y) is { } refilled)
@@ -80,7 +80,8 @@ public sealed partial class InstanceSessionPoe2
     }
 
     /// <summary>The inventories a click may name: the main inventory, the cursor, the equipment and the open sell window's
-    /// "Your Offer", the flask bar (wave 92, its cells checked by FlaskBarAccepts; the skill slots are not moved yet).</summary>
+    /// "Your Offer", the flask bar (wave 92, its cells checked by FlaskBarAccepts). The skill slots are not a plain
+    /// grid move: their gems are moved by PickUpSkillGem / PlaceSkillGem (the skill, the supports and the save follow).</summary>
     private Poe2Inventory? InventoryOf(uint id) =>
         id == _mainInventory.InventoryId ? _mainInventory : id == _cursor.InventoryId ? _cursor
         : _saleMine is { } offer && id == offer.InventoryId ? offer : EquipmentOf(id) ?? StashTabOf(id) ?? GuildTabOf(id) ?? FlaskBarOf(id);
@@ -90,6 +91,7 @@ public sealed partial class InstanceSessionPoe2
     // item leaves its inventory, so a pick up can never destroy an item the cursor cannot carry (wave 37 follow-up).
     private IReadOnlyList<byte[]> PickUpItem(InstanceItemsPoe2.PickUp pick)
     {
+        if (pick.InventoryId == _skillSlots.InventoryId) return PickUpSkillGem(pick);
         if (InventoryOf(pick.InventoryId) is not { } from || from == _cursor || _cursor.Items.Count > 0) return [];
         if (from.Find(pick.ItemId) is not { } entry || _cursor.FreeCell(entry.Width, entry.Height) is null) return [];
         // Part of a stack (C→S 0x99's count, which the client caps at the item's own stack: 0x140456dd0): the cursor takes
@@ -125,7 +127,7 @@ public sealed partial class InstanceSessionPoe2
         if (from.Find(move.ItemId) is not { } entry) return [];
         if (from == _mainInventory && EquipmentRowOf(into.InventoryId) is byte row)
         {
-            if (_itemTypesByHash.GetValueOrDefault(entry.Item.TypeHash) is not { } type || !CanWear(type, row)
+            if (!entry.Item.Identified || _itemTypesByHash.GetValueOrDefault(entry.Item.TypeHash) is not { } type || !CanWear(type, row)
                 || entry.Width > into.Width || entry.Height > into.Height) return [];
             var worn = into.Items.FirstOrDefault();
             if (worn is not null && !from.CanHold(entry, (worn.Width, worn.Height))) return [];
@@ -177,16 +179,18 @@ public sealed partial class InstanceSessionPoe2
     // of the held stack (wave 37 follow-up).
     private IReadOnlyList<byte[]> PlaceItem(InstanceItemsPoe2.Place place)
     {
+        if (place.InventoryId == _skillSlots.InventoryId || (HeldSkillGemItem() is not null && InventoryOf(place.InventoryId) is null))
+            return PlaceSkillGem(place);
         if (_cursor.Items.FirstOrDefault() is not { } held || InventoryOf(place.InventoryId) is not { } into || into == _cursor) return [];
         // An equipment row holds one item, at its first cell whatever cell the click names, and only what may be worn
         // there (wave 40).
         byte? wornRow = EquipmentRowOf(into.InventoryId);
         bool worn = wornRow is not null;
-        if (wornRow is byte row && (_itemTypesByHash.GetValueOrDefault(held.Item.TypeHash) is not { } wear || !CanWear(wear, row)))
+        if (wornRow is byte row && (!held.Item.Identified || _itemTypesByHash.GetValueOrDefault(held.Item.TypeHash) is not { } wear || !CanWear(wear, row)))
             return [];
         if (worn) place = place with { X = 0, Y = 0, One = false };
         // The flask bar (wave 92): a life flask at x 0, a mana flask at x 1, charms in the open charm cells.
-        if (into == _flasks && !FlaskBarAccepts(_itemTypesByHash.GetValueOrDefault(held.Item.TypeHash), place.X, place.Y)) return [];
+        if (into == _flasks && (!held.Item.Identified || !FlaskBarAccepts(_itemTypesByHash.GetValueOrDefault(held.Item.TypeHash), place.X, place.Y))) return [];
         // An item of a Fragment, Breach or Relic tab's pages dropped on the tab itself: the first page with room for it.
         if (DroppedOnTab(into, held) is { } page && page.Inventory.FreeCell(held.Width, held.Height) is { } free)
             (into, place) = (page.Inventory, place with { InventoryId = page.Inventory.InventoryId, X = free.X, Y = free.Y });

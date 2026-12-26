@@ -205,7 +205,12 @@ public sealed partial class InstanceSessionPoe2
                     foreach (var m in s.SwingTarget is uint minion ? MonsterHitMinion(i, attack, minion, now) : MonsterHit(i, attack, player, now, hitAt))
                         yield return m;
             }
-            if (s.Walk.Tick(now) is { } arrived)
+            // At a short path corner choose the next leg on the arrival frame.
+            // Go can turn a live walk directly. Attacks and holds still call Stop.
+            bool continueChase = s.Aggro && s.Walk.Walking && now >= s.Walk.Arrive
+                && now >= s.FreeAt && _playerLife > 0 && !_bosses.ContainsKey(i);
+            if (continueChase) s.NextDecision = now;
+            else if (s.Walk.Tick(now) is { } arrived)
             {
                 yield return SendWalk(MonsterId(i), s.Walk, arrived, now);
                 foreach (var m in ResyncIfDrifted(i, now)) yield return m;
@@ -359,7 +364,7 @@ public sealed partial class InstanceSessionPoe2
     {
         _playerLife = _maximumLife;
         _playerEnergyShield = _maximumEnergyShield;
-        var (rx, ry) = RespawnCell();
+        var (rx, ry) = GroundLanding(RespawnCell());
         Walk.Place(rx, ry, now);
         var sent = new List<byte[]>
         {

@@ -82,6 +82,7 @@ public sealed partial class InstanceSessionPoe2
         if (Equipment[row].Items.FirstOrDefault() is not { } worn || _itemTypesByHash.GetValueOrDefault(worn.Item.TypeHash) is not { } type)
             return null;
         if (type.Weapon is not { } v || Poe2ItemProperties.Weapon(worn.Item, type, _modTable, Poe2Uniques.Current, _itemTypesByHash) is not { } w) return type;
+        w = ApplyWornAttackStats(w);
         return type with
         {
             Weapon = v with
@@ -91,6 +92,40 @@ public sealed partial class InstanceSessionPoe2
             },
         };
     }
+    // Global flat attack damage (rings, gloves, quivers) is added after each weapon's local
+    // quality and damage rolls. Keep item tooltips unchanged. Refresh both hands on a set swap.
+    private Dictionary<string, int>? _wornAttackStats;
+    private Poe2ItemProperties.WeaponStats ApplyWornAttackStats(Poe2ItemProperties.WeaponStats w)
+    {
+        if (_wornAttackStats is null)
+        {
+            var stats = new Dictionary<string, int>();
+            foreach (byte row in ActiveRows)
+                if (Equipment[row].Items.FirstOrDefault() is { } worn && _itemTypesByHash.GetValueOrDefault(worn.Item.TypeHash) is { } type)
+                    foreach (var (id, value) in Poe2ItemProperties.Stats(worn.Item, type, _modTable, Poe2Uniques.Current, _itemTypesByHash))
+                        if (id.StartsWith("attack_", StringComparison.Ordinal))
+                            stats[id] = stats.GetValueOrDefault(id) + value;
+            _wornAttackStats = stats;
+        }
+        if (_wornAttackStats.Count == 0) return w;
+        int Add(string stat) => _wornAttackStats.GetValueOrDefault(stat);
+        int speed = Add("attack_speed_+%") + Add("attack_and_cast_speed_+%");
+        return w with
+        {
+            PhysicalMinimum = w.PhysicalMinimum + Add("attack_minimum_added_physical_damage"),
+            PhysicalMaximum = w.PhysicalMaximum + Add("attack_maximum_added_physical_damage"),
+            FireMinimum = w.FireMinimum + Add("attack_minimum_added_fire_damage"),
+            FireMaximum = w.FireMaximum + Add("attack_maximum_added_fire_damage"),
+            ColdMinimum = w.ColdMinimum + Add("attack_minimum_added_cold_damage"),
+            ColdMaximum = w.ColdMaximum + Add("attack_maximum_added_cold_damage"),
+            LightningMinimum = w.LightningMinimum + Add("attack_minimum_added_lightning_damage"),
+            LightningMaximum = w.LightningMaximum + Add("attack_maximum_added_lightning_damage"),
+            ChaosMinimum = w.ChaosMinimum + Add("attack_minimum_added_chaos_damage"),
+            ChaosMaximum = w.ChaosMaximum + Add("attack_maximum_added_chaos_damage"),
+            AttackMs = speed == 0 ? w.AttackMs : Math.Max(1, (int)Math.Round(w.AttackMs * 100.0 / Math.Max(1, 100 + speed))),
+        };
+    }
+
     private Poe2Items.ItemType? OffHand => WornType(Poe2Equipment.OffRow(_weaponSet));
 
     // The off hand with its own weapon values (as MainHand): what a dual-wielded attack is timed with (its attack
@@ -105,7 +140,7 @@ public sealed partial class InstanceSessionPoe2
     // A saved item back in its equipment row (0xde on entering); false when it does not belong there or the row is taken.
     private bool RestoreWorn(Item item, Poe2Items.ItemType type, uint inventoryId)
     {
-        if (EquipmentRowOf(inventoryId) is not byte row || Equipment[row].Items.Count > 0 || !CanWear(type, row)) return false;
+        if (!item.Identified || EquipmentRowOf(inventoryId) is not byte row || Equipment[row].Items.Count > 0 || !CanWear(type, row)) return false;
         if (Equipment[row].Restore(item, type.Width, type.Height, 0, 0) is not { } change) return false;
         _equipmentChanges.Add(change);
         return true;
@@ -126,6 +161,7 @@ public sealed partial class InstanceSessionPoe2
         if (_startingWeapon is { } weapon && !savedEquipment && !savedTypes.Contains(weapon.Hash)
             && _weapon1.Add(Poe2Items.Create(weapon), weapon.Width, weapon.Height, 1) is { } given)
             _equipmentChanges.Insert(0, given);
+        _wornAttackStats = null;
         _handsWorn = EquippedHands();
         _lookRows = [.. Poe2Equipment.Rows.Where(row => WornType(row) is not null)];
         _clientSkills.UnionWith((_player.Skills ?? []).Select(sk => sk.Id));
@@ -259,6 +295,7 @@ public sealed partial class InstanceSessionPoe2
         // Armour, rings and the like leave the hands and skills as they are: only the stats go out. (Live 2026-11-29 an
         // armour change sent a skill removal and addition too, and the client stopped on "Buffer Underflow".)
         ForgetCombatStats();   // wave 104
+        _wornAttackStats = null;
         var hands = EquippedHands();
         if (hands == _handsWorn)
         {
@@ -345,7 +382,7 @@ public sealed partial class InstanceSessionPoe2
             return [InstanceEquipmentPoe2.ActiveWeaponSet(PlayerId, _weaponSet), InstanceEquipmentPoe2.WeaponSetAnswered()];
         NoteWeaponSetPassives();   // wave 101
         _weaponSet = set;
-        foreach (var finisher in _finishers.Values) finisher.Count = 0;
+        ResetCombo();
         _player = _player with { WeaponSet = set };
         _onWeaponSet?.Invoke(set);
         if (measure is not null) MeasureLoadout();
@@ -363,7 +400,10 @@ public sealed partial class InstanceSessionPoe2
         int spiritBefore = SpiritMaximumUnlocked();
         var sheet = CurrentSheet();
         var stats = new Dictionary<uint, int>();
+        if (OwnMovementPermyriad != 0) stats[Poe2CharacterStats.MovementVelocityPermyriad] = 0;
         foreach (uint key in HandKeys.Concat(DefenceKeys)) stats[key] = 0;
+        if (Poe2Build.Is100 && _player.Stats?.Any(s => s.Key == Poe2Build.Stat(0x5c12)) == true)
+            ArmourDisplay(stats, 0, 0);
         foreach (var (key, value) in sheet.Stats.Concat(Poe2StartingSkills.MainHandStats(ClassRow, MainHand, OffHandWeapon))) stats[key] = value;
         _player = _player with { Stats = [.. (_player.Stats ?? []).Where(s => !stats.ContainsKey(s.Key)), .. stats.Where(s => s.Value != 0).Select(s => (s.Key, s.Value))] };
         // The worn mods' life and mana move the maximums as a passive does (not refilled; wave 42).

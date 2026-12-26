@@ -52,6 +52,8 @@ public sealed partial class InstanceSessionPoe2
         if (m.More.All(x => x.Condition is null)) return damage;
         int full = Math.Max(1, (int)_monsters[i].Object.Life);
         var conditions = new HashSet<string>();
+        // The use already passed the threshold before paying mana. All hits of that use qualify.
+        if (m.ComboRequired > 0 && Poe2Build.Is100) conditions.Add("support_combo_finisher_damage_+%_final");
         if (_monsterLife[i] <= full * LowLifeFraction) conditions.Add(SupportsPoe2.Conditions.TargetLowLife);
         if (_monsterLife[i] >= full) conditions.Add(SupportsPoe2.Conditions.TargetFullLife);
         if (_playerLife <= _maximumLife * LowLifeFraction) conditions.Add(SupportsPoe2.Conditions.UserLowLife);

@@ -89,6 +89,61 @@ public class EquipmentPoe2Tests
 
     static IEnumerable<string> Ids(IEnumerable<byte[]> messages) => messages.Select(m => Convert.ToHexString(m, 0, 2));
 
+    [Fact]
+    public void Physical_armour_and_reduction_use_the_reference_hit_and_clear_at_zero()
+    {
+        var stats = new Dictionary<uint, int>();
+        InstanceSessionPoe2.ArmourDisplay(stats, 267, 16.32);
+        Assert.Equal(267, stats[GameServer.Core.Protocol.Poe2Build.Stat(0x5c12)]);
+        Assert.Equal(62, stats[0x2dd]);
+        Assert.Equal(62, stats[0x2e1]);
+        InstanceSessionPoe2.ArmourDisplay(stats, 0, 16.32);
+        Assert.Equal(0, stats[GameServer.Core.Protocol.Poe2Build.Stat(0x5c12)]);
+        Assert.Equal(0, stats[0x2dd]);
+    }
+
+    [Fact]
+    public void Worn_attack_speed_flat_lightning_armour_and_resists_leave_with_the_ring()
+    {
+        var ring = Ring with { Implicits = [new("Test", 42, [new("attack_minimum_added_lightning_damage", 2, 2),
+            new("attack_maximum_added_lightning_damage", 4, 4), new("attack_speed_+%", 50, 50),
+            new("base_physical_damage_reduction_rating", 20, 20), new("physical_damage_reduction_rating_+%", 25, 25),
+            new("fire_and_chaos_damage_resistance_%", 12, 12)])] };
+        var player = new PlayerObjectPoe2(200, 200, 58, ClassRow: Warrior.Index, Skills: Poe2StartingSkills.For(Warrior, WoodenClub));
+        var s = new InstanceSessionPoe2(player, itemTypes: new[] { WoodenClub, ring }.ToDictionary(t => t.Id), weapon: WoodenClub,
+            items: [Saved(Weapon1, WoodenClub), Saved(7, ring) with { Implicits = [new(42, [2,4,50,20,25,12])] }]) { CombatRules = true };
+        s.Handle(AreaGenerated, 0);
+        AttackPoe2 Attack() => AttackPoe2.Of(s.PlayerSkills.Single(x => x.Id == Poe2StartingSkills.WeaponAttackId))!;
+        Assert.Equal((8,14,460), (Attack().MinimumDamage, Attack().MaximumDamage, Attack().AttackMs));
+        Assert.Equal(3, Attack().Split(11).Lightning, 6);
+        Assert.Equal(25, s.PlayerArmour(0));
+        Assert.Equal(25, s.Sheet.Stats.Single(x => x.Key == Poe2CharacterStats.Armour).Value);
+        if (GameServer.Core.Protocol.Poe2Build.Is100)
+            Assert.Equal(25, s.Sheet.Stats.Single(x => x.Key == GameServer.Core.Protocol.Poe2Build.Stat(0x5c12)).Value);
+        Assert.Equal(12, s.PlayerResistance(Poe2DamageType.Fire, 0));
+        Assert.Equal(12, s.PlayerResistance(Poe2DamageType.Chaos, 0));
+        Assert.NotEmpty(s.Handle(PickUp(7, s.Worn[Poe2Equipment.Ring1Row].Single().Id), 0));
+        Assert.Equal((6,10,690), (Attack().MinimumDamage, Attack().MaximumDamage, Attack().AttackMs));
+        Assert.Equal(0, s.PlayerArmour(0));
+        Assert.Equal(0, s.PlayerResistance(Poe2DamageType.Fire, 0));
+    }
+
+    [Fact]
+    public void Worn_movement_speed_tracks_the_sent_stat_and_leaves_without_losing_progress()
+    {
+        var ring = Ring with { Implicits = [new("Test", 42, [new("base_movement_velocity_+%", 10, 10)])] };
+        var s = new InstanceSessionPoe2(new(200, 200, 58, ClassRow: Warrior.Index), walkSpeed: 40,
+            itemTypes: new[] { ring }.ToDictionary(t => t.Id),
+            items: [Saved(7, ring) with { Implicits = [new(42, [10])] }]);
+        s.Handle(AreaGenerated, 0);
+        Assert.Equal(1000, s.Sheet.Stats.Single(v => v.Key == Poe2CharacterStats.MovementVelocityPermyriad).Value);
+        Assert.Equal(44, s.Walk.Speed, 6);
+        s.Handle(Convert.FromHexString("00630080B400000000"), 0);
+        Assert.NotEmpty(s.Handle(PickUp(7, s.Worn[Poe2Equipment.Ring1Row].Single().Id), .5));
+        Assert.Equal(40, s.Walk.Speed, 6);
+        Assert.Equal((242, 200), s.Walk.Cell(1));
+    }
+
     static SavedItem Saved(uint inventory, Poe2Items.ItemType type, byte x = 0, byte y = 0) => new(inventory, x, y, type.Hash, 1);
 
     // The Inventories component update (0x2f9 to component 7; its compact length is one byte here).
@@ -310,6 +365,18 @@ public class EquipmentPoe2Tests
     }
 
     // C→S 0x35, the gamepad's equip (live 2026-12-24 on 1.0.1: wire 0x3a).
+    [Fact]
+    public void Unidentified_equipment_cannot_be_worn_by_drag_or_quick_equip()
+    {
+        var s = InWorld([Saved(Main, Cuirass) with { Rarity = (byte)ItemRarity.Rare, Unidentified = true }]);
+        uint id = IdOf(s, Cuirass);
+        Assert.False(s.MainInventory.Single(e => e.Id == id).Item.Identified);
+        Assert.Empty(s.Handle(QuickEquip(Main, id, BodyArmour), 1));
+        s.Handle(PickUp(Main, id), 2);
+        Assert.Empty(s.Handle(Place(BodyArmour), 3));
+        Assert.False(s.Held!.Item.Identified);
+    }
+
     static byte[] QuickEquip(uint inventory, uint item, uint target) =>
         Convert.FromHexString("00350000" + inventory.ToString("X8") + item.ToString("X8") + target.ToString("X8"));
 
