@@ -54,19 +54,26 @@ public sealed partial class InstanceSessionPoe2
         variety != Poe2Monsters.UnearthMinion ? MinionOf?.Invoke(variety, level)
         : _minionType?.Level == level ? _minionType : _minionAt?.Invoke(level);
 
+    // The most levels a socketed gem's minions are registered above its own for.
+    private const int MostGearLevels = 15;
+
     // Register levels a cut or upgrade can reach too: late registration is not known to work (wave 51).
     private IEnumerable<(string Variety, int Level)> SkillMinionLevels()
     {
         foreach (var (slot, (gem, level)) in _gems)
             if (SummonedVariety(gem) is { } variety)
             {
-                var original = gem.At(level)?.Combat;
-                yield return (variety, MinionLevelOf(original ?? new Poe2Gems.Combat(0, 0, [])));
+                yield return (variety, MinionLevelOf(gem.At(EquippedLevel(gem, level))?.Combat ?? new Poe2Gems.Combat(0, 0, [])));
                 if (_supports.ContainsKey(slot) && GemCombat(InstanceGemsPoe2.FirstGemSkillId + slot) is { } raised)
                     yield return (variety, MinionLevelOf(raised));
             }
 
         if (_gemTable.UncutGems.Count == 0) yield break;
+        // The levels other equipment can add to a socketed gem while in the area.
+        foreach (var (gem, level) in _gems.Values)
+            if (SummonedVariety(gem) is { } variety)
+                foreach (var row in gem.Levels.Where(l => l.GemLevel > level && l.GemLevel <= level + MostGearLevels))
+                    if (row.Combat is { } combat) yield return (variety, MinionLevelOf(combat));
         foreach (var gem in _gemTable.Gems)
         {
             if (gem.Kind is not (Poe2Gems.SkillKind or Poe2Gems.SpiritKind)
