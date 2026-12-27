@@ -148,7 +148,8 @@ public sealed partial class RealWorldPoe2Tests(ITestOutputHelper output, LocalBu
         Assert.Equal("OneHandSword", record.WStr());
         var slam = gems.Gems.Single(g => g.Effect.Id == "RollingSlamPlayer");
         double seconds = AttacksPoe2.AttackSeconds(club.Weapon!.AttackMs, slam.At(1)!.Combat);
-        var (timing, gap) = clips.Contact(warrior.ObjectType, slam.Effect.Id, club.Stance, null, seconds);
+        // PlayerClock passes scaleSlow: Poe2Build.Is100; a 1.69 s Rolling Slam stretches its 1.5 s clip.
+        var (timing, gap) = clips.Contact(warrior.ObjectType, slam.Effect.Id, club.Stance, null, seconds, scaleSlow: true);
         Assert.True(timing is not null, gap);
         Assert.True(timing.Contacts.Length >= 2);
 
@@ -398,20 +399,30 @@ public sealed partial class RealWorldPoe2Tests(ITestOutputHelper output, LocalBu
                 output.WriteLine($"Reached a monster spawn at {targets[0]} via {excursion.Count - 1} walkable steps.");
                 var victim = Enumerable.Range(0, monsters.Count).Where(i => monsters[i].Attack is not null && session.MonsterLife(i) > 0)
                     .MinBy(i => Distance(targets[0], session.MonsterCell(i, now)));
+                uint goldBefore = session.Gold;
                 int hp = session.MonsterLife(victim), swings = Fight(session, victim, ref now);
-                output.WriteLine($"Fight against {monsters[victim].VarietyId} ({swings} swings): monster HP {hp} to {session.MonsterLife(victim)}, player HP {session.PlayerLife}, experience {session.Experience}, ground items {session.GroundItems.Count}");
+                output.WriteLine($"Fight against {monsters[victim].VarietyId} ({swings} swings): monster HP {hp} to {session.MonsterLife(victim)}, player HP {session.PlayerLife}, experience {session.Experience}, ground items {session.GroundItems.Count}, gold {session.Gold}");
                 Assert.Equal(0, session.MonsterLife(victim));
                 Assert.True(session.PlayerLife > 0 && session.Experience > 0);
-                var (id, loot) = Assert.Single(session.GroundItems);
-                var dropped = itemTypes.Values.First(x => x.Hash == loot.Item.TypeHash);
-                Assert.Empty(session.MainInventory);
-                Assert.Equal(0u, session.Gold);
-                session.Handle(Convert.FromHexString($"01A5002000C2660400FF08{id:X8}{loot.GridX:X8}{loot.GridY:X8}"), now);
-                for (int step = 0; step < 40 && session.GroundItems.Count > 0; ++step) session.Tick(now += 0.033);
-                Assert.Empty(session.GroundItems);
-                if (dropped.Id == Poe2Items.GoldCoin) Assert.Equal(loot.Item.StackSize, session.Gold);
-                else Assert.Equal(dropped.Hash, Assert.Single(session.MainInventory).Item.TypeHash);
-                output.WriteLine($"Manually picked up {loot.Item.StackSize}x {dropped.Id}. Position after combat and pickup {session.Walk.Cell(now)}.");
+                if (session.GroundItems.Count == 0)
+                {
+                    // A gold pile near the player is picked up by itself (InstanceSessionPoe2.Loot.cs GoldTick).
+                    Assert.True(session.Gold > goldBefore, "the kill left no ground item and gave no gold");
+                    output.WriteLine($"Gold {session.Gold - goldBefore} picked up by itself.");
+                }
+                else
+                {
+                    var (id, loot) = Assert.Single(session.GroundItems);
+                    var dropped = itemTypes.Values.First(x => x.Hash == loot.Item.TypeHash);
+                    Assert.Empty(session.MainInventory);
+                    Assert.Equal(goldBefore, session.Gold);
+                    session.Handle(Convert.FromHexString($"01A5002000C2660400FF08{id:X8}{loot.GridX:X8}{loot.GridY:X8}"), now);
+                    for (int step = 0; step < 40 && session.GroundItems.Count > 0; ++step) session.Tick(now += 0.033);
+                    Assert.Empty(session.GroundItems);
+                    if (dropped.Id == Poe2Items.GoldCoin) Assert.Equal(goldBefore + loot.Item.StackSize, session.Gold);
+                    else Assert.Equal(dropped.Hash, Assert.Single(session.MainInventory).Item.TypeHash);
+                    output.WriteLine($"Manually picked up {loot.Item.StackSize}x {dropped.Id}. Position after combat and pickup {session.Walk.Cell(now)}.");
+                }
                 // Attacking and interacting can move the character away from the first encounter cell.
                 excursion = routes.To(session.Walk.Cell(now), 0);
             }
